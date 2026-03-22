@@ -102,6 +102,7 @@ class BinaryClockApp(tk.Tk):
 
         self.mode         = tk.StringVar(value="BCD")
         self.current_date = datetime.date.today()
+        self.hide_off     = False   # when True, unlit bubbles are invisible
         self.bubbles      = []
         self._hovered     = None
         self._photo_refs  = []
@@ -155,7 +156,27 @@ class BinaryClockApp(tk.Tk):
             activebackground=BTN_HOV, activeforeground=BTN_FG,
             relief=tk.FLAT, bd=0, padx=12, pady=7,
             cursor="hand2", command=self._toggle_mode)
-        self.toggle_btn.pack(side=tk.RIGHT)
+        self.toggle_btn.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self.hide_btn = tk.Button(
+            frm, text="  ◉  SHOW ALL  ", font=self.font_btn,
+            bg=BTN_BG, fg=BTN_FG,
+            activebackground=BTN_HOV, activeforeground=BTN_FG,
+            relief=tk.FLAT, bd=0, padx=12, pady=7,
+            cursor="hand2", command=self._toggle_hide)
+        self.hide_btn.pack(side=tk.RIGHT, padx=(0, 8))
+
+    def _toggle_hide(self):
+        self.hide_off = not self.hide_off
+        if self.hide_off:
+            self.hide_btn.config(text="  ○  HIDE OFF  ")
+        else:
+            self.hide_btn.config(text="  ◉  SHOW ALL  ")
+        # Show or hide all unlit bubbles instantly without full redraw
+        for b in self.bubbles:
+            if not b["lit"]:
+                self.canvas.itemconfig(b["id"],
+                    state=tk.HIDDEN if self.hide_off else tk.NORMAL)
 
     def _update_title(self):
         if self.current_date == SPECIAL_DATE:
@@ -276,6 +297,9 @@ class BinaryClockApp(tk.Tk):
             iid = self.canvas.create_image(cx, cy, image=photo, anchor=tk.CENTER)
         else:
             iid = self.canvas.create_oval(cx-r, cy-r, cx+r, cy+r, fill=color, outline="")
+        # Hide unlit bubble immediately if hide mode is on
+        if not lit and self.hide_off:
+            self.canvas.itemconfig(iid, state=tk.HIDDEN)
         self.bubbles.append({"cx": cx, "cy": cy, "row": row, "col": col,
                              "id": iid, "lit": lit, "r": r, "use_img": bool(photo)})
 
@@ -399,8 +423,10 @@ class BinaryClockApp(tk.Tk):
         self._update_title()
 
     # ── Hover ──────────────────────────────────────────────────────────────────
-    def _bubble_at(self, x, y):
+    def _bubble_at(self, x, y, include_hidden=False):
         for b in self.bubbles:
+            if not include_hidden and not b["lit"] and self.hide_off:
+                continue
             dx = x - b["cx"]; dy = y - b["cy"]
             if dx*dx + dy*dy <= b["r"]**2:
                 return b
@@ -427,12 +453,19 @@ class BinaryClockApp(tk.Tk):
 
     # ── Click ──────────────────────────────────────────────────────────────────
     def _on_canvas_click(self, event):
-        b = self._bubble_at(event.x, event.y)
+        # In hide_off mode, also hit-test hidden bubbles so user can turn them on
+        b = self._bubble_at(event.x, event.y, include_hidden=True)
         if not b:
             return
         b["lit"] = not b["lit"]
+        # If just turned on, always make visible; if turned off and hide mode, hide it
+        if b["lit"]:
+            self.canvas.itemconfig(b["id"], state=tk.NORMAL)
+        elif self.hide_off:
+            self.canvas.itemconfig(b["id"], state=tk.HIDDEN)
         self._hovered = b
-        self._set_color(b, BUBBLE_HOV)
+        if b["lit"] or not self.hide_off:
+            self._set_color(b, BUBBLE_HOV)
         self._update_date_from_bubbles()
         self._update_input_from_date()
 
