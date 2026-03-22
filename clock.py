@@ -1,75 +1,109 @@
 """
-BCD / Binary Date Clock
-- Displays date (YY / MM / DD) as a bubble grid
-- Toggle between BCD and Pure Binary modes
-- Click bubbles to set date, or type date in input field
-- Visual style inspired by the reference image: blue background, white/dim circles
+BCD / Binary Date Clock  ·  v2
+────────────────────────────────────────────────────────────
+• Resizable window — bubbles and text scale with it
+• Smooth (anti-aliased) bubbles rendered with Pillow + ImageTk
+• Generous spacing — labels never collide with bubbles
+• Palette: mauve-clair background, dark-purple ON / mid-purple OFF
+────────────────────────────────────────────────────────────
+Requires: pip install pillow
 """
 
 import tkinter as tk
 from tkinter import font as tkfont
 import datetime
 
+try:
+    from PIL import Image, ImageDraw, ImageTk
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
 # ── Palette ───────────────────────────────────────────────────────────────────
-BG          = "#3355DD"
-BUBBLE_ON   = "#FFFFFF"
-BUBBLE_OFF  = "#5577EE"
-BUBBLE_HOV  = "#AABBFF"
-TEXT_COL    = "#FFFFFF"
-LABEL_COL   = "#CCDDFF"
-BTN_ON_BG   = "#FFFFFF"
-BTN_ON_FG   = "#3355DD"
-BTN_OFF_BG  = "#5577EE"
-BTN_OFF_FG  = "#CCDDFF"
-INPUT_BG    = "#4466EE"
-INPUT_FG    = "#FFFFFF"
-ERR_COL     = "#FF6688"
+BG          = "#D9A8F5"      # mauve clair
+BUBBLE_ON   = "#2C0F45"      # deep purple  (selected)
+BUBBLE_OFF  = "#5D2E8D"      # mid purple   (not selected)
+BUBBLE_HOV  = "#8855BB"      # hover tint
+TEXT_COL    = "#1A0030"      # dark purple for titles
+LABEL_COL   = "#3A1060"      # dark purple for labels
+BTN_BG      = "#2C0F45"
+BTN_FG      = "#EDD9FF"
+BTN_HOV     = "#5D2E8D"
+INPUT_BG    = "#C090E8"
+INPUT_FG    = "#1A0030"
+ERR_COL     = "#880033"
+SEP_COL     = "#B070D8"
 
-BUBBLE_R    = 28          # radius of each bubble
-BUBBLE_PAD  = 14          # padding between bubbles
-COL_PAD     = 28          # extra padding between columns
+# ── Layout ────────────────────────────────────────────────────────────────────
+BASE_W          = 700
+BASE_H          = 540
+MIN_W           = 480
+MIN_H           = 380
 
-# ── BCD helpers ───────────────────────────────────────────────────────────────
+LABEL_TOP_PAD   = 32    # space above grid for field labels
+LABEL_BOT_PAD   = 32    # space below grid for column sub-labels
+SIDE_PAD        = 52    # left margin for bit-weight labels
+RIGHT_PAD       = 20
+COL_SEP_EXTRA   = 24    # extra gap between field groups
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
 def int_to_bcd_nibbles(value, digits=2):
-    """Return list of 4-bit nibbles (MSB first) for each decimal digit."""
-    result = []
     s = f"{value:0{digits}d}"
-    for ch in s:
-        d = int(ch)
-        result.append([(d >> (3 - b)) & 1 for b in range(4)])
-    return result  # list of [bit3,bit2,bit1,bit0] per digit
+    return [[(int(ch) >> (3 - b)) & 1 for b in range(4)] for ch in s]
 
-def bcd_nibbles_to_int(nibbles):
-    """Convert list of 4-bit nibbles back to integer."""
-    s = ""
-    for nib in nibbles:
-        val = sum(nib[b] * (2 ** (3 - b)) for b in range(4))
-        s += str(val)
-    return int(s)
-
-# ── Pure Binary helpers ────────────────────────────────────────────────────────
 def int_to_binary_col(value, rows):
-    """Return list of bits (MSB first, length=rows) for a single value."""
-    bits = [(value >> (rows - 1 - r)) & 1 for r in range(rows)]
-    return bits
+    return [(value >> (rows - 1 - r)) & 1 for r in range(rows)]
 
-def binary_col_to_int(bits):
-    n = len(bits)
-    return sum(bits[r] * (2 ** (n - 1 - r)) for r in range(n))
+def hex_to_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
 
-# ── Main App ──────────────────────────────────────────────────────────────────
+
+# ── Anti-aliased bubble cache ─────────────────────────────────────────────────
+_bubble_cache: dict = {}
+
+def make_bubble_photo(radius: int, fill_hex: str, bg_hex: str, scale: int = 4):
+    key = (radius, fill_hex, bg_hex)
+    if key in _bubble_cache:
+        return _bubble_cache[key]
+    if not HAS_PIL:
+        return None
+
+    sz  = max(4, radius * 2)
+    big = sz * scale
+    # Draw supersampled circle on transparent layer
+    img  = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([0, 0, big - 1, big - 1], fill=hex_to_rgb(fill_hex) + (255,))
+    img = img.resize((sz, sz), Image.LANCZOS)
+
+    # Composite over background so border is smooth
+    bg_img = Image.new("RGBA", (sz, sz), hex_to_rgb(bg_hex) + (255,))
+    result = Image.alpha_composite(bg_img, img).convert("RGB")
+
+    photo = ImageTk.PhotoImage(result)
+    _bubble_cache[key] = photo
+    return photo
+
+
+# ── App ───────────────────────────────────────────────────────────────────────
 class BinaryClockApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("BCD / Binary Date Clock")
         self.configure(bg=BG)
-        self.resizable(False, False)
+        self.minsize(MIN_W, MIN_H)
+        self.geometry(f"{BASE_W}x{BASE_H}")
 
-        # State
-        self.mode = tk.StringVar(value="BCD")   # "BCD" or "BIN"
+        self.mode         = tk.StringVar(value="BCD")
         self.current_date = datetime.date.today()
+        self.bubbles      = []
+        self._hovered     = None
+        self._photo_refs  = []   # keep Pillow images alive
+        self._resize_job  = None
+        self._last_size   = (BASE_W, BASE_H)
 
-        # Build UI
         self._build_fonts()
         self._build_header()
         self._build_canvas()
@@ -79,380 +113,367 @@ class BinaryClockApp(tk.Tk):
         self._draw_clock()
         self._update_input_from_date()
 
+        self.bind("<Configure>", self._on_resize)
+
     # ── Fonts ──────────────────────────────────────────────────────────────────
     def _build_fonts(self):
-        self.font_title  = tkfont.Font(family="Courier", size=18, weight="bold")
-        self.font_label  = tkfont.Font(family="Courier", size=12)
-        self.font_btn    = tkfont.Font(family="Courier", size=11, weight="bold")
-        self.font_input  = tkfont.Font(family="Courier", size=14)
-        self.font_small  = tkfont.Font(family="Courier", size=10)
+        self.font_title  = tkfont.Font(family="Georgia",  size=17, weight="bold")
+        self.font_label  = tkfont.Font(family="Georgia",  size=11)
+        self.font_btn    = tkfont.Font(family="Georgia",  size=10, weight="bold")
+        self.font_input  = tkfont.Font(family="Courier",  size=13, weight="bold")
+        self.font_small  = tkfont.Font(family="Courier",  size=9)
+        self.font_weight = tkfont.Font(family="Courier",  size=8)
 
     # ── Header ─────────────────────────────────────────────────────────────────
     def _build_header(self):
         frm = tk.Frame(self, bg=BG)
-        frm.pack(pady=(20, 4))
+        frm.pack(fill=tk.X, pady=(18, 2), padx=24)
 
-        tk.Label(frm, text="DATE CLOCK", font=self.font_title,
-                 bg=BG, fg=TEXT_COL).pack(side=tk.LEFT, padx=16)
+        tk.Label(frm, text="DATE  CLOCK",
+                 font=self.font_title, bg=BG, fg=TEXT_COL).pack(side=tk.LEFT)
 
-        # Toggle button
         self.toggle_btn = tk.Button(
-            frm, text="⇄  BCD", font=self.font_btn,
-            bg=BTN_ON_BG, fg=BTN_ON_FG,
-            activebackground=BUBBLE_HOV, activeforeground=BTN_ON_FG,
-            relief=tk.FLAT, bd=0, padx=14, pady=6, cursor="hand2",
-            command=self._toggle_mode
+            frm, text="  ⇄  BCD  ", font=self.font_btn,
+            bg=BTN_BG, fg=BTN_FG,
+            activebackground=BTN_HOV, activeforeground=BTN_FG,
+            relief=tk.FLAT, bd=0, padx=10, pady=6,
+            cursor="hand2", command=self._toggle_mode
         )
-        self.toggle_btn.pack(side=tk.LEFT, padx=8)
+        self.toggle_btn.pack(side=tk.RIGHT)
 
     # ── Canvas ─────────────────────────────────────────────────────────────────
     def _build_canvas(self):
-        # We need enough columns:
-        #   BCD mode:  YY=2×4, MM=2×4, DD=2×4  → 6 columns, 4 rows
-        #   BIN mode:  YY=1×7, MM=1×4, DD=1×5  → 3 columns, 7 rows
-        # Canvas sized for BCD (wider); BIN uses fewer cols but more rows
-        self.cols_bcd = 6   # 2 per field × 3 fields
-        self.rows_bcd = 4
-        self.cols_bin = 3   # 1 per field
-        self.rows_bin = 7   # enough for YY up to 99 → 7 bits
-
-        # Canvas large enough for BCD layout
-        cw = self._canvas_width()
-        ch = self._canvas_height()
-        self.canvas = tk.Canvas(self, width=cw, height=ch, bg=BG,
-                                highlightthickness=0)
-        self.canvas.pack(padx=30, pady=10)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0)
+        self.canvas.pack(fill=tk.BOTH, expand=True, padx=16, pady=4)
         self.canvas.bind("<Button-1>", self._on_canvas_click)
         self.canvas.bind("<Motion>",   self._on_canvas_hover)
+        self.canvas.bind("<Leave>",    self._on_canvas_leave)
 
-        # Remember bubble positions for hit-testing
-        self.bubbles = []   # list of {cx, cy, row, col, canvas_id, …}
-        self.hover_col = None
-        self.hover_row = None
-
-    def _canvas_width(self):
-        cols = max(self.cols_bcd, self.cols_bin)
-        # account for extra separator gaps between fields
-        return cols * (2*BUBBLE_R + BUBBLE_PAD) + 2*COL_PAD + BUBBLE_PAD + 30
-
-    def _canvas_height(self):
-        rows = max(self.rows_bcd, self.rows_bin)
-        return rows * (2*BUBBLE_R + BUBBLE_PAD) + BUBBLE_PAD + 50  # +50 for col labels
-
-    # ── Input row ─────────────────────────────────────────────────────────────
+    # ── Input ──────────────────────────────────────────────────────────────────
     def _build_input(self):
         frm = tk.Frame(self, bg=BG)
-        frm.pack(pady=(0, 10))
+        frm.pack(fill=tk.X, pady=(2, 4), padx=24)
 
-        tk.Label(frm, text="Date (YY/MM/DD):", font=self.font_label,
-                 bg=BG, fg=LABEL_COL).pack(side=tk.LEFT, padx=(0, 8))
+        tk.Label(frm, text="Date  YY / MM / DD :",
+                 font=self.font_label, bg=BG, fg=LABEL_COL).pack(side=tk.LEFT, padx=(0, 10))
 
         self.date_var = tk.StringVar()
-        self.entry = tk.Entry(frm, textvariable=self.date_var,
-                              font=self.font_input, width=10,
-                              bg=INPUT_BG, fg=INPUT_FG,
-                              insertbackground=INPUT_FG,
-                              relief=tk.FLAT, bd=4)
-        self.entry.pack(side=tk.LEFT, padx=4)
-        self.entry.bind("<Return>", self._on_entry_submit)
+        tk.Entry(frm, textvariable=self.date_var,
+                 font=self.font_input, width=9,
+                 bg=INPUT_BG, fg=INPUT_FG, insertbackground=INPUT_FG,
+                 relief=tk.FLAT, bd=6
+                 ).pack(side=tk.LEFT, padx=4)
+        self.entry = frm.winfo_children()[-1]
+        self.entry.bind("<Return>",   self._on_entry_submit)
         self.entry.bind("<FocusOut>", self._on_entry_submit)
 
-        self.set_btn = tk.Button(frm, text="SET", font=self.font_btn,
-                                 bg=BTN_ON_BG, fg=BTN_ON_FG,
-                                 activebackground=BUBBLE_HOV,
-                                 relief=tk.FLAT, bd=0, padx=10, pady=4,
-                                 cursor="hand2",
-                                 command=self._on_entry_submit)
-        self.set_btn.pack(side=tk.LEFT, padx=6)
+        tk.Button(frm, text=" SET ", font=self.font_btn,
+                  bg=BTN_BG, fg=BTN_FG,
+                  activebackground=BTN_HOV, activeforeground=BTN_FG,
+                  relief=tk.FLAT, bd=0, padx=8, pady=4,
+                  cursor="hand2", command=self._on_entry_submit
+                  ).pack(side=tk.LEFT, padx=8)
 
-        self.err_label = tk.Label(frm, text="", font=self.font_small,
-                                  bg=BG, fg=ERR_COL)
-        self.err_label.pack(side=tk.LEFT, padx=6)
+        self.err_label = tk.Label(frm, text="", font=self.font_small, bg=BG, fg=ERR_COL)
+        self.err_label.pack(side=tk.LEFT, padx=4)
 
     # ── Footer ─────────────────────────────────────────────────────────────────
     def _build_footer(self):
         frm = tk.Frame(self, bg=BG)
-        frm.pack(pady=(0, 16))
-        self.mode_label = tk.Label(frm, text="", font=self.font_small,
-                                   bg=BG, fg=LABEL_COL)
-        self.mode_label.pack()
+        frm.pack(fill=tk.X, pady=(0, 12), padx=24)
+        self.mode_label = tk.Label(frm, text="", font=self.font_small, bg=BG, fg=LABEL_COL)
+        self.mode_label.pack(side=tk.LEFT)
         self._update_mode_label()
 
     def _update_mode_label(self):
         if self.mode.get() == "BCD":
-            txt = "BCD mode  ·  each column = one decimal digit  ·  4 bits per digit"
+            t = "BCD  ·  2 columns per field  ·  4 bits per decimal digit"
         else:
-            txt = "Binary mode  ·  YY=7 bits  ·  MM=4 bits  ·  DD=5 bits"
-        self.mode_label.config(text=txt)
+            t = "Binary  ·  YY = 7 bits    MM = 4 bits    DD = 5 bits"
+        self.mode_label.config(text=t)
 
     # ── Toggle ─────────────────────────────────────────────────────────────────
     def _toggle_mode(self):
-        if self.mode.get() == "BCD":
-            self.mode.set("BIN")
-            self.toggle_btn.config(text="⇄  BIN")
-        else:
-            self.mode.set("BCD")
-            self.toggle_btn.config(text="⇄  BCD")
+        nw = "BIN" if self.mode.get() == "BCD" else "BCD"
+        self.mode.set(nw)
+        self.toggle_btn.config(text=f"  ⇄  {nw}  ")
         self._update_mode_label()
+        _bubble_cache.clear()
         self._draw_clock()
 
-    # ── Drawing ────────────────────────────────────────────────────────────────
+    # ── Resize ─────────────────────────────────────────────────────────────────
+    def _on_resize(self, event):
+        if event.widget is not self:
+            return
+        new = (event.width, event.height)
+        if new == self._last_size:
+            return
+        self._last_size = new
+        if self._resize_job:
+            self.after_cancel(self._resize_job)
+        _bubble_cache.clear()
+        self._resize_job = self.after(80, self._draw_clock)
+
+    # ── Grid metrics ───────────────────────────────────────────────────────────
+    def _grid_metrics(self):
+        cw = max(MIN_W, self.canvas.winfo_width())
+        ch = max(MIN_H - 120, self.canvas.winfo_height())
+
+        mode   = self.mode.get()
+        n_cols = 6 if mode == "BCD" else 3
+        n_rows = 4 if mode == "BCD" else 7
+
+        usable_w = cw - SIDE_PAD - RIGHT_PAD - 2 * COL_SEP_EXTRA
+        usable_h = ch - LABEL_TOP_PAD - LABEL_BOT_PAD
+
+        r_from_w = (usable_w / n_cols) / 2 - 6
+        r_from_h = (usable_h / n_rows) / 2 - 5
+        r   = max(12, min(r_from_w, r_from_h, 40))
+        step = r * 2 + max(10, r * 0.45)
+        return int(r), step, cw, ch
+
+    def _col_cx(self, col_idx, field_idx, r, step):
+        return SIDE_PAD + r + col_idx * step + field_idx * COL_SEP_EXTRA
+
+    def _row_cy(self, row_idx, r, step):
+        return LABEL_TOP_PAD + r + row_idx * step
+
+    # ── Bubble helpers ─────────────────────────────────────────────────────────
+    def _draw_bubble(self, cx, cy, lit, row, col, r):
+        cx, cy, r = int(cx), int(cy), int(r)
+        color = BUBBLE_ON if lit else BUBBLE_OFF
+        photo = make_bubble_photo(r, color, BG)
+        if photo:
+            self._photo_refs.append(photo)
+            iid = self.canvas.create_image(cx, cy, image=photo, anchor=tk.CENTER)
+        else:
+            iid = self.canvas.create_oval(
+                cx - r, cy - r, cx + r, cy + r, fill=color, outline="")
+        self.bubbles.append({
+            "cx": cx, "cy": cy, "row": row, "col": col,
+            "id": iid, "lit": lit, "r": r,
+            "use_img": bool(photo)
+        })
+
+    def _set_color(self, b, color):
+        r = b["r"]
+        if b["use_img"]:
+            photo = make_bubble_photo(r, color, BG)
+            if photo:
+                self._photo_refs.append(photo)
+                self.canvas.itemconfig(b["id"], image=photo)
+        else:
+            self.canvas.itemconfig(b["id"], fill=color)
+
+    # ── Label helpers ──────────────────────────────────────────────────────────
+    def _field_label(self, cx, cy_first, text, r):
+        self.canvas.create_text(cx, cy_first - r - 14,
+                                text=text, fill=TEXT_COL,
+                                font=self.font_label, anchor=tk.CENTER)
+
+    def _col_label(self, cx, cy_last, text, r):
+        self.canvas.create_text(cx, cy_last + r + 14,
+                                text=text, fill=LABEL_COL,
+                                font=self.font_weight, anchor=tk.CENTER)
+
+    def _separator(self, x, ch, r):
+        self.canvas.create_line(
+            x, LABEL_TOP_PAD - r,
+            x, ch - LABEL_BOT_PAD + r,
+            fill=SEP_COL, width=1, dash=(4, 6))
+
+    # ── Draw BCD ───────────────────────────────────────────────────────────────
+    def _draw_bcd(self, yy, mm, dd):
+        r, step, cw, ch = self._grid_metrics()
+        rows = 4
+        fields = [("YY", int_to_bcd_nibbles(yy, 2)),
+                  ("MM", int_to_bcd_nibbles(mm, 2)),
+                  ("DD", int_to_bcd_nibbles(dd, 2))]
+
+        # bit-weight labels
+        for row, w in enumerate([8, 4, 2, 1]):
+            self.canvas.create_text(
+                SIDE_PAD - r - 10,
+                self._row_cy(row, r, step),
+                text=str(w), fill=LABEL_COL, font=self.font_weight, anchor=tk.E)
+
+        col_idx = 0
+        for f_idx, (label, nibbles) in enumerate(fields):
+            xs = []
+            for nib_idx, nib in enumerate(nibbles):
+                cx = self._col_cx(col_idx, f_idx, r, step)
+                xs.append(cx)
+                for row in range(rows):
+                    cy = self._row_cy(row, r, step)
+                    self._draw_bubble(cx, cy, bool(nib[row]), row, col_idx, r)
+                self._col_label(cx, self._row_cy(rows - 1, r, step),
+                                "×10" if nib_idx == 0 else "×1", r)
+                col_idx += 1
+
+            mid = (xs[0] + xs[-1]) / 2
+            self._field_label(mid, self._row_cy(0, r, step), label, r)
+
+            if f_idx < 2:
+                self._separator(xs[-1] + step / 2 + COL_SEP_EXTRA / 2, ch, r)
+
+    # ── Draw Binary ────────────────────────────────────────────────────────────
+    def _draw_binary(self, yy, mm, dd):
+        r, step, cw, ch = self._grid_metrics()
+        field_defs = [("YY", yy, 7), ("MM", mm, 4), ("DD", dd, 5)]
+        max_rows = 7
+
+        for row in range(max_rows):
+            w = 2 ** (max_rows - 1 - row)
+            self.canvas.create_text(
+                SIDE_PAD - r - 10,
+                self._row_cy(row, r, step),
+                text=str(w), fill=LABEL_COL, font=self.font_weight, anchor=tk.E)
+
+        for f_idx, (label, value, bits) in enumerate(field_defs):
+            cx  = self._col_cx(f_idx, f_idx, r, step)
+            pad = max_rows - bits
+            col_bits = int_to_binary_col(value, bits)
+
+            self._field_label(cx, self._row_cy(0, r, step), label, r)
+
+            for row in range(max_rows):
+                cy = self._row_cy(row, r, step)
+                if row < pad:
+                    self.canvas.create_oval(
+                        cx - r, cy - r, cx + r, cy + r,
+                        fill=BG, outline=SEP_COL, width=2)
+                else:
+                    self._draw_bubble(cx, cy, bool(col_bits[row - pad]),
+                                      row - pad, f_idx, r)
+
+            if f_idx < 2:
+                self._separator(cx + step / 2 + COL_SEP_EXTRA / 2, ch, r)
+
+    # ── Main draw ──────────────────────────────────────────────────────────────
     def _draw_clock(self):
         self.canvas.delete("all")
         self.bubbles.clear()
+        self._photo_refs.clear()
+        self._hovered = None
 
-        yy = self.current_date.year % 100
-        mm = self.current_date.month
-        dd = self.current_date.day
+        d  = self.current_date
+        yy = d.year % 100
+        mm = d.month
+        dd = d.day
 
         if self.mode.get() == "BCD":
             self._draw_bcd(yy, mm, dd)
         else:
             self._draw_binary(yy, mm, dd)
 
-    def _col_x(self, col_index, col_gap_before):
-        """X center for bubble column, accounting for separator gaps."""
-        step = 2*BUBBLE_R + BUBBLE_PAD
-        return BUBBLE_PAD + BUBBLE_R + col_index * step + col_gap_before * COL_PAD
+    # ── Hover ──────────────────────────────────────────────────────────────────
+    def _bubble_at(self, x, y):
+        for b in self.bubbles:
+            dx = x - b["cx"]; dy = y - b["cy"]
+            if dx*dx + dy*dy <= b["r"]**2:
+                return b
+        return None
 
-    def _row_y(self, row_index, total_rows):
-        """Y center for bubble row (top-aligned, bottom row = row 0 visual)."""
-        step = 2*BUBBLE_R + BUBBLE_PAD
-        # visually MSB at top
-        return BUBBLE_PAD + BUBBLE_R + row_index * step
-
-    def _draw_bubble(self, cx, cy, lit, row, col, tag="bubble"):
-        color = BUBBLE_ON if lit else BUBBLE_OFF
-        r = BUBBLE_R
-        oid = self.canvas.create_oval(
-            cx - r, cy - r, cx + r, cy + r,
-            fill=color, outline="", tags=tag
-        )
-        self.bubbles.append({
-            "cx": cx, "cy": cy, "row": row, "col": col,
-            "id": oid, "lit": lit
-        })
-
-    def _draw_col_label(self, cx, y_bottom, text):
-        self.canvas.create_text(cx, y_bottom + BUBBLE_R + 14,
-                                text=text, fill=TEXT_COL,
-                                font=self.font_label, anchor=tk.CENTER)
-
-    def _draw_field_label(self, cx_start, cx_end, y_top, text):
-        cx = (cx_start + cx_end) / 2
-        self.canvas.create_text(cx, y_top - BUBBLE_R - 10,
-                                text=text, fill=LABEL_COL,
-                                font=self.font_small, anchor=tk.CENTER)
-
-    # ── BCD drawing ───────────────────────────────────────────────────────────
-    def _draw_bcd(self, yy, mm, dd):
-        rows = self.rows_bcd   # 4
-        step_y = 2*BUBBLE_R + BUBBLE_PAD
-
-        fields = [
-            ("YY", int_to_bcd_nibbles(yy, 2)),
-            ("MM", int_to_bcd_nibbles(mm, 2)),
-            ("DD", int_to_bcd_nibbles(dd, 2)),
-        ]
-
-        col_index = 0
-        gap_count = 0   # separators inserted before this field
-        for f_idx, (label, nibbles) in enumerate(fields):
-            gap_count = f_idx   # one gap per field boundary
-            col_xs = []
-            for nib_idx, nib in enumerate(nibbles):
-                cx = self._col_x(col_index, gap_count)
-                col_xs.append(cx)
-                for row in range(rows):
-                    bit = nib[row]
-                    cy = self._row_y(row, rows)
-                    self._draw_bubble(cx, cy, bool(bit), row, col_index)
-                # column label: bit weight
-                cy_last = self._row_y(rows - 1, rows)
-                self._draw_col_label(cx, cy_last, str(2 ** (1 - nib_idx) if nib_idx < 2 else ""))
-                col_index += 1
-
-            # field label
-            cy_top = self._row_y(0, rows)
-            self._draw_field_label(col_xs[0], col_xs[-1], cy_top, label)
-
-        # draw bit weight labels on left (rows 0..3 = 8,4,2,1)
-        weights = [8, 4, 2, 1]
-        for r in range(rows):
-            cy = self._row_y(r, rows)
-            self.canvas.create_text(14, cy, text=str(weights[r]),
-                                    fill=LABEL_COL, font=self.font_small,
-                                    anchor=tk.CENTER)
-
-    # ── Binary drawing ────────────────────────────────────────────────────────
-    def _draw_binary(self, yy, mm, dd):
-        # YY: 7 bits (0-99), MM: 4 bits (1-12), DD: 5 bits (1-31)
-        field_defs = [
-            ("YY", yy,  7),
-            ("MM", mm,  4),
-            ("DD", dd,  5),
-        ]
-        max_rows = max(bits for _, _, bits in field_defs)
-
-        for f_idx, (label, value, bits) in enumerate(field_defs):
-            cx = self._col_x(f_idx, f_idx)
-            col_bits = int_to_binary_col(value, bits)
-            # pad at top so MSB aligns to row (max_rows - bits)
-            pad = max_rows - bits
-            col_xs = [cx]
-
-            for row in range(max_rows):
-                if row < pad:
-                    # empty / unused row — draw dim greyed bubble
-                    cy = self._row_y(row, max_rows)
-                    self.canvas.create_oval(
-                        cx - BUBBLE_R, cy - BUBBLE_R,
-                        cx + BUBBLE_R, cy + BUBBLE_R,
-                        fill=BG, outline=BUBBLE_OFF, width=2
-                    )
-                else:
-                    bit_idx = row - pad
-                    bit = col_bits[bit_idx]
-                    cy = self._row_y(row, max_rows)
-                    self._draw_bubble(cx, cy, bool(bit), row - pad, f_idx)
-
-            # field label at top
-            cy_top = self._row_y(pad, max_rows)
-            self.canvas.create_text(cx, self._row_y(0, max_rows) - BUBBLE_R - 10,
-                                    text=label, fill=LABEL_COL,
-                                    font=self.font_small, anchor=tk.CENTER)
-            # column label at bottom
-            cy_last = self._row_y(max_rows - 1, max_rows)
-            self._draw_col_label(cx, cy_last, label)
-
-        # draw bit weight labels on left
-        for f_idx, (_, _, bits) in enumerate(field_defs):
-            cx = self._col_x(f_idx, f_idx)
-            pad = max_rows - bits
-            for r in range(bits):
-                weight = 2 ** (bits - 1 - r)
-                cy = self._row_y(pad + r, max_rows)
-            # just label leftmost column
-        max_bits = 7
-        for r in range(max_bits):
-            weight = 2 ** (max_bits - 1 - r)
-            cy = self._row_y(r, max_rows)
-            self.canvas.create_text(14, cy, text=str(weight),
-                                    fill=LABEL_COL, font=self.font_small,
-                                    anchor=tk.CENTER)
-
-    # ── Interaction: hover ─────────────────────────────────────────────────────
     def _on_canvas_hover(self, event):
-        for b in self.bubbles:
-            dx = event.x - b["cx"]
-            dy = event.y - b["cy"]
-            if dx*dx + dy*dy <= BUBBLE_R*BUBBLE_R:
-                self.canvas.itemconfig(b["id"],
-                    fill=BUBBLE_HOV if not b["lit"] else BUBBLE_ON)
-            else:
-                self.canvas.itemconfig(b["id"],
-                    fill=BUBBLE_ON if b["lit"] else BUBBLE_OFF)
+        b = self._bubble_at(event.x, event.y)
+        if b is self._hovered:
+            return
+        if self._hovered:
+            prev = self._hovered
+            self._set_color(prev, BUBBLE_ON if prev["lit"] else BUBBLE_OFF)
+        self._hovered = b
+        if b:
+            self._set_color(b, BUBBLE_HOV)
+        self.canvas.config(cursor="hand2" if b else "")
 
-    # ── Interaction: click ─────────────────────────────────────────────────────
+    def _on_canvas_leave(self, event):
+        if self._hovered:
+            b = self._hovered
+            self._set_color(b, BUBBLE_ON if b["lit"] else BUBBLE_OFF)
+            self._hovered = None
+        self.canvas.config(cursor="")
+
+    # ── Click ──────────────────────────────────────────────────────────────────
     def _on_canvas_click(self, event):
-        for b in self.bubbles:
-            dx = event.x - b["cx"]
-            dy = event.y - b["cy"]
-            if dx*dx + dy*dy <= BUBBLE_R*BUBBLE_R:
-                b["lit"] = not b["lit"]
-                self.canvas.itemconfig(b["id"],
-                    fill=BUBBLE_ON if b["lit"] else BUBBLE_OFF)
-                self._update_date_from_bubbles()
-                self._update_input_from_date()
-                return
+        b = self._bubble_at(event.x, event.y)
+        if not b:
+            return
+        b["lit"] = not b["lit"]
+        self._hovered = b
+        self._set_color(b, BUBBLE_HOV)
+        self._update_date_from_bubbles()
+        self._update_input_from_date()
 
+    # ── Date from bubbles ──────────────────────────────────────────────────────
     def _update_date_from_bubbles(self):
         if self.mode.get() == "BCD":
-            self._date_from_bcd_bubbles()
+            self._date_from_bcd()
         else:
-            self._date_from_binary_bubbles()
+            self._date_from_binary()
 
-    def _date_from_bcd_bubbles(self):
-        # columns 0-1 = YY, 2-3 = MM, 4-5 = DD
-        # each column = 4 bits (rows 0-3, MSB at row 0)
+    def _date_from_bcd(self):
         col_bits = {}
         for b in self.bubbles:
-            c = b["col"]
-            r = b["row"]
-            if c not in col_bits:
-                col_bits[c] = [0]*4
-            col_bits[c][r] = 1 if b["lit"] else 0
+            col_bits.setdefault(b["col"], [0]*4)[b["row"]] = 1 if b["lit"] else 0
 
-        def nibble_val(c):
-            nib = col_bits.get(c, [0]*4)
-            return sum(nib[r] * (2 ** (3 - r)) for r in range(4))
+        def nv(c):
+            nb = col_bits.get(c, [0]*4)
+            return sum(nb[r] * (2 ** (3 - r)) for r in range(4))
 
-        d0, d1 = nibble_val(0), nibble_val(1)
-        d2, d3 = nibble_val(2), nibble_val(3)
-        d4, d5 = nibble_val(4), nibble_val(5)
+        self._try_set_date(nv(0)*10 + nv(1), nv(2)*10 + nv(3), nv(4)*10 + nv(5))
 
-        yy = d0 * 10 + d1
-        mm = d2 * 10 + d3
-        dd = d4 * 10 + d5
-
-        self._try_set_date(yy, mm, dd)
-
-    def _date_from_binary_bubbles(self):
-        # col 0=YY(7bits), col 1=MM(4bits), col 2=DD(5bits)
+    def _date_from_binary(self):
         field_bits = {0: 7, 1: 4, 2: 5}
-        col_data = {0: [], 1: [], 2: []}
-
+        col_data   = {0: {}, 1: {}, 2: {}}
         for b in self.bubbles:
             c = b["col"]
             if c in col_data:
-                col_data[c].append((b["row"], 1 if b["lit"] else 0))
+                col_data[c][b["row"]] = 1 if b["lit"] else 0
 
-        def col_val(c):
-            entries = sorted(col_data[c], key=lambda x: x[0])
-            bits_n = field_bits[c]
-            bits = [0] * bits_n
-            for row, val in entries:
-                if 0 <= row < bits_n:
-                    bits[row] = val
-            return sum(bits[r] * (2 ** (bits_n - 1 - r)) for r in range(bits_n))
+        def cv(c):
+            n = field_bits[c]
+            d = col_data[c]
+            bits = [d.get(r, 0) for r in range(n)]
+            return sum(bits[r] * (2 ** (n - 1 - r)) for r in range(n))
 
-        yy = col_val(0)
-        mm = col_val(1)
-        dd = col_val(2)
-        self._try_set_date(yy, mm, dd)
+        self._try_set_date(cv(0), cv(1), cv(2))
 
     def _try_set_date(self, yy, mm, dd):
         try:
-            year = 2000 + yy
-            date = datetime.date(year, mm, dd)
-            self.current_date = date
+            self.current_date = datetime.date(2000 + yy, mm, dd)
             self.err_label.config(text="")
         except ValueError:
-            self.err_label.config(text=f"Invalid: {yy:02d}/{mm:02d}/{dd:02d}")
+            self.err_label.config(text=f"  ✕  {yy:02d}/{mm:02d}/{dd:02d}  is not valid")
 
-    # ── Input field ────────────────────────────────────────────────────────────
+    # ── Input ──────────────────────────────────────────────────────────────────
     def _update_input_from_date(self):
-        yy = self.current_date.year % 100
-        mm = self.current_date.month
-        dd = self.current_date.day
-        self.date_var.set(f"{yy:02d}/{mm:02d}/{dd:02d}")
+        d = self.current_date
+        self.date_var.set(f"{d.year%100:02d}/{d.month:02d}/{d.day:02d}")
 
     def _on_entry_submit(self, event=None):
-        raw = self.date_var.get().strip().replace("-", "/").replace(".", "/")
+        raw   = self.date_var.get().strip().replace("-", "/").replace(".", "/")
         parts = raw.split("/")
         if len(parts) != 3:
-            self.err_label.config(text="Use YY/MM/DD format")
+            self.err_label.config(text="  Use  YY/MM/DD")
             return
         try:
             yy, mm, dd = int(parts[0]), int(parts[1]), int(parts[2])
-            year = 2000 + yy
-            self.current_date = datetime.date(year, mm, dd)
+            self.current_date = datetime.date(2000 + yy, mm, dd)
             self.err_label.config(text="")
+            _bubble_cache.clear()
             self._draw_clock()
         except (ValueError, OverflowError):
-            self.err_label.config(text="Invalid date")
+            self.err_label.config(text="  ✕  Invalid date")
 
 
+# ── Entry point ────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
+    if not HAS_PIL:
+        import sys, subprocess
+        print("Installing Pillow for smooth bubbles …")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "pillow", "-q"])
+        from PIL import Image, ImageDraw, ImageTk
+        HAS_PIL = True
+
     app = BinaryClockApp()
     app.mainloop()
